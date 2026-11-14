@@ -1,15 +1,29 @@
+from openpyxl import Workbook
 import fitz
 import pytesseract
 from PIL import Image
 import streamlit as st
 
 import csv
-import io
+import io 
 import os
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from main import extract_data
+
+from transaction_parser import (
+    normalize_transactions,
+    find_column_conflicts
+)
+from transaction_cleaner import clean_transactions
+
+from transaction_validator import (
+    find_duplicates,
+    find_missing_fields,
+    add_review_flags,
+    find_invalid_numeric_values
+)
 
 if os.name == "nt":
     tesseract_path = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
@@ -18,18 +32,22 @@ if os.name == "nt":
         pytesseract.pytesseract.tesseract_cmd = tesseract_path 
 
 
-st.title("Less Confusing. More Focus.")
+st.title("Web3 Operations Assistant")
 
-st.subheader("Smart Document Extractor")
-
-st.write(
-    "Spend less time copying information by hand."
-)
+st.subheader("Transaction Analyzer")
 
 st.write(
-    "Upload TXT, CSV, or text-based PDF files, "
-    "review the results, and download them as CSV."
+     "Analyze exchange transaction files, "
+     "identify duplicates and missing information, "
+     "and export organized reports."
 )
+
+st.caption(
+    "CSV analysis • Data validation • Excel and CSV reports"
+)
+
+st.divider()
+
 
 with st.expander("Supported files and current limits"):
     st.markdown("""
@@ -50,8 +68,6 @@ uploaded_files = st.file_uploader(
     type=["txt", "csv", "pdf"],
     accept_multiple_files=True  
 )
-
-
 for file_index, uploaded_file in enumerate(uploaded_files or []):
 
     st.divider()
@@ -94,6 +110,8 @@ for file_index, uploaded_file in enumerate(uploaded_files or []):
             )
 
         # CSV processing
+       
+        # CSV processing
         elif filename.endswith(".csv"):
             content = file_bytes.decode("utf-8-sig")
             reader = csv.DictReader(io.StringIO(content))
@@ -107,24 +125,233 @@ for file_index, uploaded_file in enumerate(uploaded_files or []):
                 st.warning("The CSV file has no data rows.")
                 continue
 
-            st.metric("Rows found", len(rows))
-            st.dataframe(rows, use_container_width=True)
 
+            # Detect column conflicts before normalization
+            column_conflicts = find_column_conflicts(rows)
+
+            # Show column conflict report
+            st.subheader("Column Conflict Report")
+
+            if column_conflicts:
+                st.warning(
+                    f"{len(column_conflicts)} column conflicts found. "
+                    "These records require manual review."
+                )
+
+                st.dataframe(
+                    column_conflicts,
+                    use_container_width=True
+                )
+            else:
+                st.success("No column conflicts found.")
+
+            # Normalize transaction columns
+            normalized_data = normalize_transactions(rows)
+
+
+            # Clean transaction data
+            cleaned_data = clean_transactions(normalized_data)
+
+            # Validate transactions
+        
+            duplicates = find_duplicates(cleaned_data)
+            incomplete = find_missing_fields(cleaned_data)
+
+            invalid_numeric = find_invalid_numeric_values(
+                cleaned_data
+            )
+
+            cleaned_data = add_review_flags(
+                cleaned_data,
+                duplicates,
+                incomplete,
+                invalid_numeric
+            )
+
+
+            # Show invalid numeric values
+            st.subheader("Invalid Numeric Values")
+
+            if invalid_numeric:
+                st.warning(
+                    f"{len(invalid_numeric)} transactions "
+                    "contain invalid numeric values."
+                )
+
+                invalid_numeric_rows = [
+                    {
+                        **item["transaction"],
+                        "Invalid Fields": ", ".join(
+                            item["invalid_fields"].keys()
+                        )
+                    }
+                    for item in invalid_numeric
+                ]
+
+                st.dataframe(
+                    invalid_numeric_rows,
+                    use_container_width=True
+                )
+            else:
+                st.success("No invalid numeric values found.")
+
+
+            # marks with colum conflicts
+            conflict_row_numbers = {
+                item["row"] for item in column_conflicts
+            }
+
+            for row_number, row in enumerate(cleaned_data, start=1):
+                if row_number in conflict_row_numbers:
+                    existing_flags = row.get("review_flags", "OK")
+
+                    if existing_flags == "OK":
+                        row["review_flags"] = "Column conflict"
+                    else:
+                        row["review_flags"] += "; Column conflict"
+
+
+            duplicate_rows = {id(row) for row in duplicates}
+
+            incomplete_rows = {
+               id(item["transaction"])
+                  for item in incomplete
+            }
+
+
+            conflict_rows = {
+                id(cleaned_data[row_number - 1])
+                for row_number in conflict_row_numbers
+            }
+
+            invalid_numeric_ids = {
+                id(item["transaction"])
+                for item in invalid_numeric
+            }
+
+            valid_count = sum(
+                1 for row in cleaned_data
+                if id(row) not in duplicate_rows
+                and id(row) not in incomplete_rows
+                and id(row) not in conflict_rows
+                and id(row) not in invalid_numeric_ids
+            )
+
+
+            st.subheader("Transaction Analysis")
+            col1,col2,col3,col4 = st.columns(4)
+            col1.metric("Total",len(cleaned_data))
+            col2.metric("Valid",valid_count)
+            col3.metric("Duplicates", len(duplicates))
+            col4.metric("Incomplete", len(incomplete))
+
+
+            st.dataframe(
+                cleaned_data,
+                use_container_width=True
+            )
+
+            # Show duplicate transactions
+            st.subheader("Duplicate Transactions")
+
+            if duplicates:
+                st.warning(f"{len(duplicates)} duplicate transactions found.")
+                st.dataframe(duplicates, use_container_width=True)
+            else:
+                st.success("No duplicate transactions found.")
+
+            # Show incomplete transactions
+            st.subheader("Incomplete Transactions")
+
+            if incomplete:
+                st.warning(f"{len(incomplete)} incomplete transactions found.")
+
+                incomplete_rows = [
+                    {
+                        **item["transaction"],
+                        "Missing Fields": ", ".join(item["missing_fields"])
+                    }
+                    for item in incomplete
+                ]
+
+                st.dataframe(
+                    incomplete_rows,
+                    use_container_width=True
+                )
+            else:
+                st.success("No missing required fields found.")
+
+            # Download normalized CSV
             output = io.StringIO(newline="")
+
+            fieldnames = list(cleaned_data[0].keys())
+
             writer = csv.DictWriter(
                 output,
-                fieldnames=reader.fieldnames
+                fieldnames=fieldnames
             )
+
             writer.writeheader()
-            writer.writerows(rows)
+            writer.writerows(cleaned_data)
 
             st.download_button(
-                "Download CSV",
+                "Download Analyzed CSV",
                 data=output.getvalue().encode("utf-8-sig"),
-                file_name=output_filename,
+                file_name=f"{original_name}_analyzed.csv",
                 mime="text/csv",
-                key=f"download_{file_index}"
+                key=f"transaction_download_{file_index}"
             )
+
+            # creat Exel file
+            workbook = Workbook()
+
+            #sheet1 : all transactions
+            transactions_sheet = workbook.active
+            transactions_sheet.title = "Transactions"
+
+            transaction_fields = list(cleaned_data[0])
+            transactions_sheet.append(transaction_fields)
+
+            for raw in cleaned_data:
+                transactions_sheet.append([
+                    raw.get(field) for field in transaction_fields
+                ])
+
+            #sheet2 : duplicate transactions
+            duplicates_sheet = workbook.create_sheet("Duplicates")
+            duplicates_sheet.append(transaction_fields)
+
+            for raw in duplicates:
+                duplicates_sheet.append([
+                    raw.get(field) for field in transaction_fields
+                ])
+
+            #sheet3 : incomplete transactions
+            incomplete_sheet = workbook.create_sheet("Incomplete")
+            incomplete_fields = transaction_fields + ["Missing Fields"]
+            incomplete_sheet.append(incomplete_fields)
+
+
+            for item in incomplete:
+                row = item["transaction"]
+                incomplete_sheet.append(
+                    [row.get(field) for field in transaction_fields]
+                    + [", ".join(item["missing_fields"])]
+                )
+
+
+                #saving workbook in memory
+                output_excel = io.BytesIO()
+                workbook.save(output_excel)
+
+                st.download_button(
+                    "Download Analyzed Excel",
+                    data=output_excel.getvalue(),
+                    file_name=f"{original_name}_analyzed.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"transaction_download_excel_{file_index}"
+                )
+
 
        
         # PDF processing

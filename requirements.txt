@@ -3,3 +3,4 @@ pypdf
 pytesseract
 Pillow
 PyMuPDF==1.26.7  
+openpyxl
