@@ -7,6 +7,7 @@ COLUMN_MAP = {
     "transaction_date": "date",
     "trade_date": "date",
     "datetime": "date",
+    "trade_time": "date",
 
     # Transaction type
     "type": "type",
@@ -14,11 +15,14 @@ COLUMN_MAP = {
     "transaction_type": "type",
     "operation": "type",
     "action": "type",
+    "order_side": "type",
+
 
     # Asset
     "asset": "asset",
     "coin": "asset",
     "symbol": "asset",
+    "base_asset": "asset",
 
     # Amount
     "amount": "amount",
@@ -115,7 +119,15 @@ def normalize_transactions(transactions):
             standard_name = COLUMN_MAP.get(column)
 
             if not standard_name:
+                if isinstance(value,str):
+                    value = value.strip()
+
+                    if value == "":
+                        value = None
+
+                normalized_row[column] = value
                 continue
+
 
             #ignore empty values
             if value is None or not str(value).strip():
@@ -124,7 +136,7 @@ def normalize_transactions(transactions):
 
             # keep the first non-empty value for each standard name
             if standard_name not in normalized_row:
-                normalized_row[standard_name] = value
+                normalized_row[standard_name] = value.strip() if isinstance(value, str) else value
         normalized_data.append(normalized_row)
     return normalized_data
 

@@ -1,0 +1,3 @@
+date,type,asset,amount,fee,transaction_id
+2026-12-01,BUY,BTC,"0.005,0.001,BROKEN001
+2026-12-02,SELL,ETH,0.75,0.002,BROKEN002

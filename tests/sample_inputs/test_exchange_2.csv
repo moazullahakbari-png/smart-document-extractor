@@ -1,0 +1,5 @@
+﻿created_at,transaction_type,symbol,executed_qty,commission,txid,wallet,notes
+12/1/2026,buy,eth,0.75,0.001,ALT001,Spot Wallet,Second exchange format
+12/2/2026,sell,btc,0.02,0.0002,ALT002,Funding Wallet,Normal transaction
+12/3/2026,buy,sol,,0.003,ALT003,Spot Wallet,Intentionally missing quantity
+12/2/2026,sell,btc,0.02,0.0002,ALT005,Funding Wallet,Duplicate test row

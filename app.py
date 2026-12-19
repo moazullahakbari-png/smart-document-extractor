@@ -1,12 +1,13 @@
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 import fitz
 import pytesseract
 from PIL import Image
 import streamlit as st
 
 import csv
-import io 
+import io
 import os
+from zipfile import BadZipFile
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
@@ -29,7 +30,7 @@ if os.name == "nt":
     tesseract_path = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
     if os.path.exists(tesseract_path):
-        pytesseract.pytesseract.tesseract_cmd = tesseract_path 
+        pytesseract.pytesseract.tesseract_cmd = tesseract_path
 
 
 st.title("Web3 Operations Assistant")
@@ -65,8 +66,8 @@ with st.expander("Supported files and current limits"):
 
 uploaded_files = st.file_uploader(
     "Choose documents",
-    type=["txt", "csv", "pdf"],
-    accept_multiple_files=True  
+    type=["txt", "csv", "pdf", "xlsx"],
+    accept_multiple_files=True
 )
 for file_index, uploaded_file in enumerate(uploaded_files or []):
 
@@ -109,22 +110,81 @@ for file_index, uploaded_file in enumerate(uploaded_files or []):
                 key=f"download_{file_index}"
             )
 
-        # CSV processing
-       
-        # CSV processing
-        elif filename.endswith(".csv"):
-            content = file_bytes.decode("utf-8-sig")
-            reader = csv.DictReader(io.StringIO(content))
-            rows = list(reader)
 
-            if not reader.fieldnames:
-                st.warning("The CSV file has no column headers.")
+        # CSV and Excel processing
+        elif filename.endswith((".csv", ".xlsx")):
+
+            # Read CSV
+            if filename.endswith(".csv"):
+                content = file_bytes.decode("utf-8-sig")
+                csv_reader = csv.reader(io.StringIO(content), strict=True)
+                headers = next(csv_reader, None)
+                if headers:
+                    headers = [header.strip() for header in headers]
+                    if len(headers) != len(set(headers)):
+                        st.warning("The file contains duplicate column headers.")
+                        continue
+                    reader = csv.DictReader(io.StringIO(content),
+                                            fieldnames=headers,
+                                            strict=True)
+                    next(reader, None)
+                    rows = list(reader)
+                else:
+                    rows = []
+
+
+
+
+
+
+
+
+            # Read Excel
+            else:
+                workbook = load_workbook(
+                    io.BytesIO(file_bytes),
+                    read_only=True,
+                    data_only=True
+                )
+
+                worksheet = workbook.active
+                excel_rows = worksheet.iter_rows(values_only=True)
+
+                headers = next(excel_rows, None)
+
+                if headers:
+                    headers = [
+                        str(header).strip() if header is not None else ""
+                        for header in headers
+                    ]
+
+                    if len(headers) != len(set(headers)):
+                        st.warning("The file contains duplicate column headers.")
+                        workbook.close()
+                        continue
+
+
+                    rows = [
+                        dict(zip(headers, row))
+                        for row in excel_rows
+                        if any(
+                            value is not None and str(value).strip()
+                            for value in row
+                        )
+                    ]
+                else:
+                    rows = []
+
+                workbook.close()
+
+            # Common validation for CSV and Excel
+            if not headers or not any(headers):
+                st.warning("The file has no column headers.")
                 continue
 
             if not rows:
-                st.warning("The CSV file has no data rows.")
+                st.warning("The file has no data rows.")
                 continue
-
 
             # Detect column conflicts before normalization
             column_conflicts = find_column_conflicts(rows)
@@ -153,7 +213,7 @@ for file_index, uploaded_file in enumerate(uploaded_files or []):
             cleaned_data = clean_transactions(normalized_data)
 
             # Validate transactions
-        
+
             duplicates = find_duplicates(cleaned_data)
             incomplete = find_missing_fields(cleaned_data)
 
@@ -281,10 +341,37 @@ for file_index, uploaded_file in enumerate(uploaded_files or []):
             else:
                 st.success("No missing required fields found.")
 
+
+
+
+
+            # Define standard output columns
+            standard_fields = [
+            "date",
+            "type",
+            "asset",
+            "amount",
+            "fee",
+            "transaction_id",
+            "review_flags"
+            ]
+
+            extra_fields = []
+
+            for row in cleaned_data:
+                for field in row:
+                    if field not in standard_fields and field not in extra_fields:
+                        extra_fields.append(field)
+
+            transaction_fields = standard_fields + extra_fields
+
+
+
+
             # Download normalized CSV
             output = io.StringIO(newline="")
 
-            fieldnames = list(cleaned_data[0].keys())
+            fieldnames = transaction_fields
 
             writer = csv.DictWriter(
                 output,
@@ -302,58 +389,97 @@ for file_index, uploaded_file in enumerate(uploaded_files or []):
                 key=f"transaction_download_{file_index}"
             )
 
-            # creat Exel file
+
+             # Create Excel workbook
             workbook = Workbook()
 
-            #sheet1 : all transactions
+            # Sheet 1: All transactions
             transactions_sheet = workbook.active
             transactions_sheet.title = "Transactions"
 
-            transaction_fields = list(cleaned_data[0])
+
             transactions_sheet.append(transaction_fields)
 
             for raw in cleaned_data:
                 transactions_sheet.append([
-                    raw.get(field) for field in transaction_fields
-                ])
+            raw.get(field) for field in transaction_fields
+            ])
 
-            #sheet2 : duplicate transactions
+            # Sheet 2: Duplicate transactions
             duplicates_sheet = workbook.create_sheet("Duplicates")
             duplicates_sheet.append(transaction_fields)
 
             for raw in duplicates:
                 duplicates_sheet.append([
-                    raw.get(field) for field in transaction_fields
-                ])
+            raw.get(field) for field in transaction_fields
+           ])
 
-            #sheet3 : incomplete transactions
+            # Sheet 3: Incomplete transactions
             incomplete_sheet = workbook.create_sheet("Incomplete")
+
             incomplete_fields = transaction_fields + ["Missing Fields"]
             incomplete_sheet.append(incomplete_fields)
 
-
             for item in incomplete:
                 row = item["transaction"]
+
                 incomplete_sheet.append(
-                    [row.get(field) for field in transaction_fields]
-                    + [", ".join(item["missing_fields"])]
+                [row.get(field) for field in transaction_fields]
+                + [", ".join(item["missing_fields"])]
                 )
 
-
-                #saving workbook in memory
-                output_excel = io.BytesIO()
-                workbook.save(output_excel)
-
-                st.download_button(
-                    "Download Analyzed Excel",
-                    data=output_excel.getvalue(),
-                    file_name=f"{original_name}_analyzed.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key=f"transaction_download_excel_{file_index}"
-                )
+            # sheet 4 :invalid numric values
+            invalid_sheet = workbook.create_sheet("Invalid Numeric")
+            invalid_fields = ["Row"] + transaction_fields + ["Invalid Fields"]
+            invalid_sheet.append(invalid_fields)
+            for item in  invalid_numeric :
+                row = item["transaction"]
+                invalid_sheet.append(
+                [item["row"]]
+                +[row.get(field) for field in transaction_fields]
+                + [", ".join(item["invalid_fields"].keys())])
 
 
-       
+            # sheet 5: Column Conflicts
+            conflicts_sheet = workbook.create_sheet("Column Conflicts")
+            conflicts_fields = ["Row", "Standard Field", "Conflicting Columns"]
+            conflicts_sheet.append(conflicts_fields)
+
+            for item in column_conflicts :
+                conflicting_columns = ", ".join (f"{column}: {value}" for column, value in item["columns"].items())
+                conflicts_sheet.append([
+                item["row"],
+                item["field"],
+                conflicting_columns
+                ])
+
+
+            # Save workbook in memory
+            output_excel = io.BytesIO()
+             # Automatically adjust column widths in all worksheets
+            for worksheet in workbook.worksheets:
+                for column_cells in worksheet.columns:
+                    max_length = max(
+                        len(str(cell.value)) if cell.value is not None else 0
+                        for cell in column_cells
+                    )
+
+                    column_letter = column_cells[0].column_letter
+                    worksheet.column_dimensions[column_letter].width = min(max_length + 2, 40)
+            workbook.save(output_excel)
+
+            # Download Excel
+            st.download_button(
+            "Download Analyzed Excel",
+            data=output_excel.getvalue(),
+            file_name=f"{original_name}_analyzed.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key=f"transaction_download_excel_{file_index}"
+            )
+
+
+
+
         # PDF processing
         elif filename.lower().endswith(".pdf"):
             reader = PdfReader(io.BytesIO(file_bytes))
@@ -435,6 +561,7 @@ for file_index, uploaded_file in enumerate(uploaded_files or []):
         csv.Error,
         OSError,
         ValueError,
-        PdfReadError
+        PdfReadError,
+        BadZipFile
     ) as error:
-        st.error(f"Could not process this file: {error}")
+        st.error("Could not process this file. Please check the file format and contents.")
